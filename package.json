@@ -1,6 +1,7 @@
 {
   "name": "cfnew-node",
   "version": "1.0.0",
+  "license": "SEE LICENSE IN LICENSE",
   "description": "用 Node.js 跑的 VLESS 节点，订阅和优选沿用 CFnew",
   "main": "server.js",
   "type": "commonjs",

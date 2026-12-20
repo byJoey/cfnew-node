@@ -68,4 +68,4 @@ Clash 格式只用 mihomo 1.19.34 做过配置检查，没真跑流量。v2rayN�
 
 ## 许可
 
-优选和订阅部分移植自 [cfnew-panel](https://github.com/byJoey/cfnew-panel)，许可证跟它一样，见 [LICENSE](LICENSE)。
+优选和订阅部分移植自 [cfnew-panel](https://github.com/byJoey/cfnew-panel)，同步采用 [CFnew 源码使用与署名许可 1.1](LICENSE)，保留署名要求并参照 MITNC-1.0 排除 Anthropic 授权。
