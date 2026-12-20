@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# cfnew-node / argo 一键安装脚本
+# cfnew-node / argo 一键安装脚本（VLESS-WS Argo 隧道 + Hysteria2 直连双协议合体）
 # 兼容 systemd VPS 与无 systemd 容器/沙盒（Debian、Ubuntu、Alpine 等）
 # 用法：
 #   curl -fsSL https://raw.githubusercontent.com/byJoey/cfnew-node/main/argo/install.sh | bash
 # 也可通过环境变量自定义：
-#   u=<UUID> PORT=3000 ARGO_AUTH=<Token或JSON> ARGO_DOMAIN=<域名> ARGO_PROTOCOL=http2 bash install.sh
+#   u=<UUID> PORT=3000 ARGO_AUTH=<Token或JSON> ARGO_DOMAIN=<域名> HY2=1 HY2_PORT=25479 HY2_HOST=<IP或域名> bash install.sh
 
 INSTALL_DIR="${INSTALL_DIR:-/opt/cfnew-argo}"
 REPO_RAW="${REPO_RAW:-https://raw.githubusercontent.com/byJoey/cfnew-node/main/argo}"
@@ -124,7 +124,7 @@ gen_uuid() {
 
 fetch_files() {
   mkdir -p "$INSTALL_DIR"
-  local files="server.js argo.js preferred.js preferred-catalog.json package.json"
+  local files="server.js argo.js hy2.js preferred.js preferred-catalog.json package.json"
   if [ -n "${LOCAL_SRC:-}" ] && [ -d "$LOCAL_SRC" ]; then
     ok "从本地目录复制文件: $LOCAL_SRC"
     for f in $files; do
@@ -168,7 +168,7 @@ q() {
 load_existing_env() {
   [ -f "$INSTALL_DIR/.env" ] || return 0
   # 保存当前调用者传入的环境变量，再加载旧 .env，最后用传入值覆盖回来
-  local keys="u U UUID PORT WS_PATH ARGO ARGO_AUTH ARGO_DOMAIN ARGO_PROTOCOL SUB_HOST yx yxURL dkby yxby"
+  local keys="u U UUID PORT WS_PATH ARGO ARGO_AUTH ARGO_DOMAIN ARGO_PROTOCOL HY2 HY2_PORT HY2_HOST HY2_SNI HY2_PASS HY2_MASQ HY2_NAME HY2_BIN HY2_UP_MBPS HY2_DOWN_MBPS SUB_HOST yx yxURL dkby yxby"
   local k v saved=""
   for k in $keys; do
     eval "v=\${$k:-}"
@@ -193,6 +193,9 @@ write_env() {
   local port="${PORT:-3000}"
   local ws_path="${WS_PATH:-/}"
   local proto="${ARGO_PROTOCOL:-http2}"
+  local hy2_flag="${HY2:-1}"
+  local hy2_port="${HY2_PORT:-${SERVER_PORT:-}}"
+  local hy2_host="${HY2_HOST:-${SERVER_IP:-}}"
 
   umask 077
   {
@@ -204,6 +207,16 @@ write_env() {
     printf 'ARGO_DOMAIN=%s\n' "$(q "${ARGO_DOMAIN:-}")"
     printf 'ARGO_PROTOCOL=%s\n' "$(q "$proto")"
     printf 'ARGO_DIR=%s\n' "$(q "${INSTALL_DIR}/bin")"
+    printf 'HY2=%s\n' "$(q "$hy2_flag")"
+    printf 'HY2_PORT=%s\n' "$(q "$hy2_port")"
+    printf 'HY2_HOST=%s\n' "$(q "$hy2_host")"
+    printf 'HY2_SNI=%s\n' "$(q "${HY2_SNI:-}")"
+    printf 'HY2_PASS=%s\n' "$(q "${HY2_PASS:-}")"
+    printf 'HY2_MASQ=%s\n' "$(q "${HY2_MASQ:-}")"
+    printf 'HY2_NAME=%s\n' "$(q "${HY2_NAME:-}")"
+    printf 'HY2_BIN=%s\n' "$(q "${HY2_BIN:-}")"
+    printf 'HY2_UP_MBPS=%s\n' "$(q "${HY2_UP_MBPS:-}")"
+    printf 'HY2_DOWN_MBPS=%s\n' "$(q "${HY2_DOWN_MBPS:-}")"
     printf 'SUB_HOST=%s\n' "$(q "${SUB_HOST:-}")"
     printf 'yx=%s\n' "$(q "${yx:-}")"
     printf 'yxURL=%s\n' "$(q "${yxURL:-}")"
@@ -311,15 +324,15 @@ case "\${1:-status}" in
   status)
     if has_systemd; then
       systemctl --no-pager -l status cfnew-argo || true
-      echo "--- 订阅地址 ---"
-      journalctl -u cfnew-argo -n 30 --no-pager 2>/dev/null | grep '\[argo\]' | tail -n 5 || true
+      echo "--- 节点与订阅 ---"
+      journalctl -u cfnew-argo -n 50 --no-pager 2>/dev/null | grep -E '\[(argo|hy2)\]' | tail -n 8 || true
     else
       if [ -f "\$INSTALL_DIR/app.pid" ] && [ -d "/proc/\$(cat "\$INSTALL_DIR/app.pid" 2>/dev/null || echo 0)" ]; then
         echo "✓ 运行中 (PID \$(cat "\$INSTALL_DIR/app.pid"))"
       else
         echo "! 未运行"
       fi
-      grep '\[argo\]' "\$INSTALL_DIR/app.log" 2>/dev/null | tail -n 5 || true
+      grep -E '\[(argo|hy2)\]' "\$INSTALL_DIR/app.log" 2>/dev/null | tail -n 8 || true
     fi
     ;;
   log|logs)
@@ -373,43 +386,56 @@ EOF
 }
 
 wait_and_print_subs() {
-  # 如果显式关闭了 ARGO，直接打印本地地址
+  local want_argo=1 want_hy2=1
   if [ -n "${ARGO:-}" ]; then
     case "$(echo "$ARGO" | tr '[:upper:]' '[:lower:]')" in
-      0|false|no|off)
-        local uuid port
-        uuid="$(grep '^u=' "$INSTALL_DIR/.env" | cut -d= -f2-)"
-        port="$(grep '^PORT=' "$INSTALL_DIR/.env" | cut -d= -f2-)"
-        ok "已关闭 Argo，本地监听 0.0.0.0:${port}，UUID: ${uuid}"
-        return 0
-        ;;
+      0|false|no|off) want_argo=0 ;;
+    esac
+  fi
+  if [ -n "${HY2:-}" ]; then
+    case "$(echo "$HY2" | tr '[:upper:]' '[:lower:]')" in
+      0|false|no|off) want_hy2=0 ;;
     esac
   fi
 
-  ok "等待 Cloudflare Tunnel 建立（首次会下载 cloudflared）..."
-  local i=0 out=""
-  while [ "$i" -lt 45 ]; do
+  if [ "$want_argo" -eq 0 ] && [ "$want_hy2" -eq 0 ]; then
+    local uuid port
+    uuid="$(. "$INSTALL_DIR/.env" && printf '%s' "$u")"
+    port="$(. "$INSTALL_DIR/.env" && printf '%s' "$PORT")"
+    ok "已关闭 Argo 和 Hy2，本地监听 0.0.0.0:${port}，UUID: ${uuid}"
+    return 0
+  fi
+
+  ok "等待节点就绪（首次会下载 cloudflared / sing-box）..."
+  local i=0 out="" argo_ok=0 hy2_ok=0
+  [ "$want_argo" -eq 0 ] && argo_ok=1
+  [ "$want_hy2" -eq 0 ] && hy2_ok=1
+
+  while [ "$i" -lt 60 ]; do
     if has_systemd; then
-      out="$(journalctl -u cfnew-argo -n 40 --no-pager 2>/dev/null || true)"
+      out="$(journalctl -u cfnew-argo -n 60 --no-pager 2>/dev/null || true)"
     else
       out="$(cat "$INSTALL_DIR/app.log" 2>/dev/null || true)"
     fi
-    if printf '%s\n' "$out" | grep -q '\[argo\] ready:\|\[argo\] fixed tunnel registered'; then
+    if [ "$argo_ok" -eq 0 ] && printf '%s\n' "$out" | grep -q '\[argo\] ready:\|\[argo\] fixed tunnel registered\|\[argo\] init failed:\|\[argo\] config error:'; then
+      argo_ok=1
+    fi
+    if [ "$hy2_ok" -eq 0 ] && printf '%s\n' "$out" | grep -q '\[hy2\] ready:\|\[hy2\] init failed:'; then
+      hy2_ok=1
+    fi
+    if [ "$argo_ok" -eq 1 ] && [ "$hy2_ok" -eq 1 ]; then
       echo ""
-      printf '%s\n' "$out" | grep '\[argo\]' | tail -n 5
+      printf '%s\n' "$out" | grep -E '\[(argo|hy2)\] (ready|sub|fixed|init failed|config error)' | tail -n 8
       echo ""
       ok "安装完成，日常管理可用: cfnew-argo status | log | restart | stop | uninstall"
       return 0
-    fi
-    if printf '%s\n' "$out" | grep -q '\[argo\] init failed:\|\[argo\] config error:'; then
-      printf '%s\n' "$out" | tail -n 15
-      die "Argo 初始化失败，请检查上方日志"
     fi
     sleep 1
     i=$((i + 1))
   done
 
-  warn "等待隧道超时，请执行 cfnew-argo log 查看日志"
+  warn "等待就绪超时，已输出当前状态（可用 cfnew-argo log 查看完整日志）："
+  printf '%s\n' "$out" | grep -E '\[(argo|hy2)\]' | tail -n 10 || true
 }
 
 main() {

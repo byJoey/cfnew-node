@@ -1,10 +1,12 @@
-// Node.js VLESS over WebSocket 服务（Argo 独立版），自动通过 cloudflared 建立 Cloudflare Tunnel 入口。
+// Node.js VLESS over WebSocket + Hysteria2 合体服务（Argo 独立版）。
 // 环境变量：
 //   u             必填，你的 UUID，也可以写成 UUID
 //   WS_PATH       默认 /
 //   SUB_HOST      订阅里用的域名，默认优先取 Argo 域名，否则取请求的 Host
 //   ARGO          默认开启临时隧道；填 no 关闭
 //   ARGO_AUTH     固定隧道凭据（Token 或 JSON）；ARGO_DOMAIN 填固定域名
+//   HY2           填 1 开启 Hysteria2 直连（检测到 SERVER_PORT+公网 SERVER_IP 自动开启）；填 no 关闭
+//   HY2_PORT      Hysteria2 监听 UDP 端口，默认读 SERVER_PORT 或随机高位端口
 //   优选相关沿用 CFnew 的变量名：yx、yxURL、epd、epi、egi、ipv4、ipv6、
 //   ispMobile、ispUnicom、ispTelecom、dkby、yxby，说明见 preferred.js 和 README
 // 订阅：https://<域名>/<UUID>/sub ，加 ?target=clash 或 ?target=singbox 换格式，默认 base64。
@@ -25,7 +27,8 @@ const WS_PATH = process.env.WS_PATH || '/';
 const EARLY_DATA = 2048;
 
 const { buildNodes } = require('./preferred');
-const { startArgo, getArgoState } = require('./argo');
+const { startArgo, stopArgo, getArgoState } = require('./argo');
+const { startHy2, stopHy2, getHy2State } = require('./hy2');
 
 // ---------- 订阅格式 ----------
 
@@ -37,14 +40,35 @@ function vlessLink(n, host) {
   return `vless://${UUID}@${server}:${n.port}?${new URLSearchParams(q)}#${encodeURIComponent(n.name)}`;
 }
 
-function clashConfig(nodes, host) {
+function activeHy2() {
+  const h = getHy2State();
+  return h.enabled && h.host && h.port && h.password ? h : null;
+}
+
+function clashConfig(nodes, host, hy2) {
   const j = JSON.stringify;
-  const proxies = nodes.map((n) => `  - ${j({
-    name: n.name, type: 'vless', server: n.server, port: n.port, uuid: UUID, udp: true,
-    ...(n.tls ? { tls: true, servername: host, 'client-fingerprint': 'chrome' } : { tls: false }), network: 'ws',
-    'ws-opts': { path: WS_PATH, headers: { Host: host }, 'max-early-data': EARLY_DATA, 'early-data-header-name': 'Sec-WebSocket-Protocol' },
-  })}`).join('\n');
-  const names = nodes.map((n) => j(n.name)).join(', ');
+  const list = [];
+  if (hy2) {
+    list.push({
+      name: hy2.name,
+      proxy: j({
+        name: hy2.name, type: 'hysteria2', server: hy2.host, port: hy2.port,
+        password: hy2.password, sni: hy2.sni, 'skip-cert-verify': true,
+      }),
+    });
+  }
+  for (const n of nodes) {
+    list.push({
+      name: n.name,
+      proxy: j({
+        name: n.name, type: 'vless', server: n.server, port: n.port, uuid: UUID, udp: true,
+        ...(n.tls ? { tls: true, servername: host, 'client-fingerprint': 'chrome' } : { tls: false }), network: 'ws',
+        'ws-opts': { path: WS_PATH, headers: { Host: host }, 'max-early-data': EARLY_DATA, 'early-data-header-name': 'Sec-WebSocket-Protocol' },
+      }),
+    });
+  }
+  const proxies = list.map((x) => `  - ${x.proxy}`).join('\n');
+  const names = list.map((x) => j(x.name)).join(', ');
   return `mixed-port: 7890
 allow-lan: false
 mode: rule
@@ -70,13 +94,26 @@ rules:
 `;
 }
 
-function singboxConfig(nodes, host) {
-  const outbounds = nodes.map((n) => ({
-    type: 'vless', tag: n.name, server: n.server, server_port: n.port, uuid: UUID,
-    ...(n.tls ? { tls: { enabled: true, server_name: host, utls: { enabled: true, fingerprint: 'chrome' } } } : {}),
-    transport: { type: 'ws', path: WS_PATH, headers: { Host: host }, max_early_data: EARLY_DATA, early_data_header_name: 'Sec-WebSocket-Protocol' },
-  }));
-  const tags = nodes.map((n) => n.name);
+function singboxConfig(nodes, host, hy2) {
+  const outbounds = [];
+  if (hy2) {
+    outbounds.push({
+      type: 'hysteria2',
+      tag: hy2.name,
+      server: hy2.host,
+      server_port: hy2.port,
+      password: hy2.password,
+      tls: { enabled: true, server_name: hy2.sni, insecure: true },
+    });
+  }
+  for (const n of nodes) {
+    outbounds.push({
+      type: 'vless', tag: n.name, server: n.server, server_port: n.port, uuid: UUID,
+      ...(n.tls ? { tls: { enabled: true, server_name: host, utls: { enabled: true, fingerprint: 'chrome' } } } : {}),
+      transport: { type: 'ws', path: WS_PATH, headers: { Host: host }, max_early_data: EARLY_DATA, early_data_header_name: 'Sec-WebSocket-Protocol' },
+    });
+  }
+  const tags = outbounds.map((o) => o.tag);
   const rs = (tag, repo) => ({ tag, type: 'remote', format: 'binary', url: `https://raw.githubusercontent.com/SagerNet/${repo}/rule-set/${tag}.srs`, download_detour: '节点选择' });
   return JSON.stringify({
     log: { level: 'warn' },
@@ -144,33 +181,40 @@ const server = http.createServer(async (req, res) => {
   const host = requestHost(req);
   if (url.pathname === `/${UUID}`) {
     const argo = getArgoState();
+    const hy2 = activeHy2();
     res.writeHead(200, { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' });
     if (argo.enabled && argo.mode === 'quick' && !argo.domain && !process.env.SUB_HOST) {
-      res.end(argo.error
+      const msg = argo.error
         ? `Argo 隧道启动失败：${argo.error}\n`
-        : 'Argo 临时隧道正在建立，稍等几秒刷新此页。\n');
+        : 'Argo 临时隧道正在建立，稍等几秒刷新此页。\n';
+      res.end(hy2 ? `${msg}\nHysteria2 直连\n${hy2.uri}\n` : msg);
       return;
     }
     const base = `https://${host}/${UUID}/sub`;
-    res.end(`通用订阅（v2rayN、Shadowrocket 等）\n${base}\n\nClash / mihomo\n${base}?target=clash\n\nsing-box\n${base}?target=singbox\n`);
+    const hy2Block = hy2 ? `\nHysteria2 直连（已包含在上方订阅中）\n${hy2.uri}\n` : '';
+    res.end(`通用订阅（v2rayN、Shadowrocket 等）\n${base}\n\nClash / mihomo\n${base}?target=clash\n\nsing-box\n${base}?target=singbox\n${hy2Block}`);
     return;
   }
   if (url.pathname === `/${UUID}/sub`) {
     const argo = getArgoState();
+    const hy2 = activeHy2();
     if (argo.enabled && argo.mode === 'quick' && !argo.domain && !process.env.SUB_HOST) {
       res.writeHead(503, { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' });
       res.end('Argo 临时隧道尚未就绪，稍后重试。\n');
       return;
     }
-    const nodes = await buildNodes(host);
-    if (!nodes.length) nodes.push({ name: '所有节点获取失败', server: '127.0.0.1', port: 80, tls: false });
+    const nodes = argo.enabled || process.env.SUB_HOST || !hy2 ? await buildNodes(host) : [];
+    if (!nodes.length && !hy2) nodes.push({ name: '所有节点获取失败', server: '127.0.0.1', port: 80, tls: false });
     const fmt = pickFormat(url);
     const headers = { 'cache-control': 'no-store, no-cache, must-revalidate, max-age=0', 'profile-update-interval': '6' };
     let body;
-    if (fmt === 'clash') { headers['content-type'] = 'text/yaml; charset=utf-8'; body = clashConfig(nodes, host); }
-    else if (fmt === 'singbox') { headers['content-type'] = 'application/json; charset=utf-8'; body = singboxConfig(nodes, host); }
+    if (fmt === 'clash') { headers['content-type'] = 'text/yaml; charset=utf-8'; body = clashConfig(nodes, host, hy2); }
+    else if (fmt === 'singbox') { headers['content-type'] = 'application/json; charset=utf-8'; body = singboxConfig(nodes, host, hy2); }
     else {
-      const links = nodes.map((n) => vlessLink(n, host)).join('\n');
+      const list = [];
+      if (hy2) list.push(hy2.uri);
+      for (const n of nodes) list.push(vlessLink(n, host));
+      const links = list.join('\n');
       headers['content-type'] = 'text/plain; charset=utf-8';
       body = fmt === 'raw' ? links + '\n' : Buffer.from(links).toString('base64');
     }
@@ -293,7 +337,17 @@ function handleVless(ws, early) {
   else ws.once('message', (m) => start(Buffer.from(m)));
 }
 
+const shutdown = () => {
+  stopArgo();
+  stopHy2();
+  server.close(() => process.exit(0));
+  setTimeout(() => process.exit(0), 500).unref();
+};
+process.once('SIGINT', shutdown);
+process.once('SIGTERM', shutdown);
+
 server.listen(PORT, '0.0.0.0', () => {
   console.log(`listening on ${PORT}, ws ${WS_PATH}`);
   startArgo({ port: PORT, uuid: UUID });
+  startHy2({ uuid: UUID });
 });

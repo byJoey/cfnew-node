@@ -67,9 +67,9 @@ Clash 格式只用 mihomo 1.19.34 做过配置检查，没真跑流量。v2rayN�
 - 2026 年 12 月看 Enzonic 的 [服务条款](https://enzonic.com/terms)，里面写着允许跑代理，但免费机器不许装哪吒探针，也不许把程序改个名字藏起来。
 - 换别的平台，先去看它的条款允不允许跑代理。
 
-## Argo 隧道版
+## Argo + Hysteria2 合体版
 
-- [argo/](argo/README.md)：独立子目录实现，自带官方 `cloudflared`，支持临时隧道和固定隧道，适合没有公网端口或没接 Cloudflare 的机器。
+- [argo/](argo/README.md)：独立子目录实现，自带官方 `cloudflared` 和 `sing-box`，支持 Cloudflare Tunnel 临时/固定隧道与 Hysteria2 直连双协议，一份订阅同时下发两类节点，附带一键安装脚本，适合 VPS、NAT 小鸡和 Altare 这类容器沙盒。
 
 ## 许可
 

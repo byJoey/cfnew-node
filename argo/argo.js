@@ -179,17 +179,12 @@ function logSubUrls(domain, uuid) {
   console.log(`[argo] sub (singbox): ${base}?target=singbox`);
 }
 
-function registerCleanup() {
-  const stop = () => {
-    stopping = true;
-    if (retryTimer) clearTimeout(retryTimer);
-    if (child && !child.killed) {
-      try { child.kill('SIGTERM'); } catch {}
-    }
-    process.exit(0);
-  };
-  process.once('SIGINT', stop);
-  process.once('SIGTERM', stop);
+function stopArgo() {
+  stopping = true;
+  if (retryTimer) clearTimeout(retryTimer);
+  if (child && !child.killed) {
+    try { child.kill('SIGTERM'); } catch {}
+  }
 }
 
 async function startArgo({ port, uuid }) {
@@ -205,8 +200,6 @@ async function startArgo({ port, uuid }) {
   if (cfg.mode !== 'quick' && !cfg.domain && !process.env.SUB_HOST) {
     console.warn('[argo] 已配置 ARGO_AUTH 但未设置 ARGO_DOMAIN，订阅域名将回退到请求头 Host');
   }
-
-  registerCleanup();
 
   let binPath;
   try {
@@ -292,6 +285,7 @@ async function startArgo({ port, uuid }) {
 
 module.exports = {
   startArgo,
+  stopArgo,
   getArgoState,
   parseArgoConfig,
   resolveDownloadAsset,

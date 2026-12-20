@@ -1,7 +1,7 @@
 {
   "name": "cfnew-node-argo",
   "version": "1.0.0",
-  "description": "用 Node.js + Cloudflare Tunnel (Argo) 跑的 VLESS 节点，订阅和优选沿用 CFnew",
+  "description": "Node.js + Cloudflare Tunnel (Argo) + Hysteria2 合体节点，订阅和优选沿用 CFnew",
   "license": "SEE LICENSE IN ../LICENSE",
   "main": "server.js",
   "type": "commonjs",
