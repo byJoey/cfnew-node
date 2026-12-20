@@ -6,7 +6,7 @@
 
 ## 部署
 
-1. 把仓库打成 zip，或者整个文件夹拖进 New project 的 Upload 页。平台会认出 Node.js Server，启动命令是 `node server.js`。
+1. 把根目录的文件打成 zip，或者拖进 New project 的 Upload 页，别把 `argo/` 子目录一起传上去。平台会认出 Node.js Server，启动命令是 `node server.js`。
 2. 环境变量加一个 `u`，值是你的 UUID，在终端执行 `uuidgen` 就能生成一个。
 3. 起个项目名，部署。
 
@@ -47,6 +47,7 @@
 | `dkby` | 默认 `yes`。填 `no` 会多出 80 这类明文端口的节点 |
 | `yxby` | 填 `yes` 关掉优选，只留原生地址 |
 | `SUB_HOST` | 订阅里写的域名，默认从请求头里取 |
+| `PORT` | 监听端口，默认读平台注入值，没有就用 3000 |
 | `WS_PATH` | WebSocket 路径，默认 `/` |
 
 别用 `HOST` 这个名字。Enzonic 会把它设成监听地址 `0.0.0.0`，自己加同名变量也盖不住。我第一次就是这样拿到一份全是 `0.0.0.0` 的订阅。
@@ -65,6 +66,10 @@ Clash 格式只用 mihomo 1.19.34 做过配置检查，没真跑流量。v2rayN�
 - 2026 年 12 月部署时，Enzonic 免费档每月 150GB 流量。闲置多久会被停、冷启动要多久，还没测。
 - 2026 年 12 月看 Enzonic 的 [服务条款](https://enzonic.com/terms)，里面写着允许跑代理，但免费机器不许装哪吒探针，也不许把程序改个名字藏起来。
 - 换别的平台，先去看它的条款允不允许跑代理。
+
+## Argo 隧道版
+
+- [argo/](argo/README.md)：独立子目录实现，自带官方 `cloudflared`，支持临时隧道和固定隧道，适合没有公网端口或没接 Cloudflare 的机器。
 
 ## 许可
 
