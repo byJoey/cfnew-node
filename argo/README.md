@@ -12,7 +12,10 @@
 
 默认同时开启 Argo 临时隧道和 Hysteria2，自动生成 UUID，兼容有 systemd 和无 systemd 环境：
 
-```bash
+```bash 
+apt update
+apt install curl 
+
 curl -fsSL https://raw.githubusercontent.com/byJoey/cfnew-node/main/argo/install.sh | bash
 ```
 
